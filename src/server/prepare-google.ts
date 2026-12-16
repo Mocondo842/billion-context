@@ -533,8 +533,19 @@ export async function prepareGoogle(
         if (sysNotes.length > 0) {
             rebuiltContents = appendGoogleNudge(rebuiltContents, sysNotes.join("\n\n---\n\n"), model);
         }
-        if (willInjectNudge && turn.nudge) {
-            // #2228: model-decided timing (see prepareAnthropic for the policy):
+        const routineNudgeDeferred =
+            willInjectNudge &&
+            turn.nudge !== undefined &&
+            !nudgeEmergency &&
+            turn.nudge.breakdown.emergencyOverride !== 1 &&
+            (() => {
+                const last = rebuiltContents[rebuiltContents.length - 1];
+                return Array.isArray(last?.parts) && last.parts.some((part) => part.functionResponse !== undefined);
+            })();
+        if (routineNudgeDeferred) {
+            nudgeOutcome = "skipped";
+            log("info", `[${sessionId}] nudge deferred on tool-response turn (routine nudge skipped)`);
+        } else if (willInjectNudge && turn.nudge) {
             // gentle/over-limit T1 arms ask the model first; EMERGENCY and
             // tier>=2 keep the legacy advisory.
             const useDecide = decide !== undefined && turn.nudge.tier === 1 && turn.nudge.breakdown.emergencyOverride !== 1;

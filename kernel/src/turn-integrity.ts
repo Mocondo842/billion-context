@@ -124,6 +124,8 @@ export interface IntegrityWithdrawals {
 export interface IntegrityPre {
   reasoningIds: Set<string>;
   callIds: Set<string>;
+  /** Assistant tool-call message ids carrying a non-empty Gemini thought signature. */
+  signedCallIds: Set<string>;
   /** The tool-call messages themselves (id present) — the fixed-point pair
    *  loop iterates these instead of re-scanning ALL messages per pass. */
   callMessages: CoreMessage[];
@@ -136,6 +138,7 @@ export interface IntegrityPre {
 export function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre {
   const reasoningIds = new Set<string>();
   const callIds = new Set<string>();
+  const signedCallIds = new Set<string>();
   const callMessages: CoreMessage[] = [];
   const callIdByMessageId = new Map<string, string>();
   const resultIdByCallId = new Map<string, string>();
@@ -145,6 +148,7 @@ export function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre {
     if (m.role === "assistant" && m.contentType === "tool-call") {
       callIds.add(m.id);
       callMessages.push(m);
+      if (hasGoogleThoughtSignature(m)) signedCallIds.add(m.id);
       if (typeof m.toolCallId === "string") {
         callIdByMessageId.set(m.id, m.toolCallId);
       }
@@ -158,11 +162,33 @@ export function buildIntegrityPre(messages: CoreMessage[]): IntegrityPre {
   return {
     reasoningIds,
     callIds,
+    signedCallIds,
     callMessages,
     callIdByMessageId,
     resultIdByCallId,
     groups: computeTurnGroups(messages),
   };
+}
+
+function hasGoogleThoughtSignature(m: CoreMessage): boolean {
+  const sidecar = m as CoreMessage & {
+    googleThoughtSignature?: unknown;
+    rawGoogleParts?: unknown;
+  };
+  if (
+    typeof sidecar.googleThoughtSignature === "string" &&
+    sidecar.googleThoughtSignature.length > 0
+  ) {
+    return true;
+  }
+  if (Array.isArray(sidecar.rawGoogleParts)) {
+    for (const part of sidecar.rawGoogleParts) {
+      if (typeof part !== "object" || part === null) continue;
+      const sig = (part as { thoughtSignature?: unknown }).thoughtSignature;
+      if (typeof sig === "string" && sig.length > 0) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -222,14 +248,27 @@ export function computeIntegrityWithdrawals(
       const foldHasReasoning = group.some(
         (id) => remaining.has(id) && reasoningIds.has(id),
       );
-      if (!foldHasReasoning) continue;
+      const foldHasSignedCall = group.some(
+        (id) => remaining.has(id) && built.signedCallIds.has(id),
+      );
       const keptHasCall = group.some(
         (id) =>
           !remaining.has(id) &&
           callIds.has(id) &&
           !invisibleIds?.has(id),
       );
-      if (!keptHasCall) continue;
+      const keptHasUnsignedCall = group.some(
+        (id) =>
+          !remaining.has(id) &&
+          callIds.has(id) &&
+          !invisibleIds?.has(id) &&
+          !built.signedCallIds.has(id),
+      );
+      if (
+        !(foldHasReasoning && keptHasCall) &&
+        !(foldHasSignedCall && keptHasUnsignedCall)
+      )
+        continue;
       handledTurns.add(g);
       for (const id of group) {
         remaining.delete(id);

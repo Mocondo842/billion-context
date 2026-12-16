@@ -450,7 +450,48 @@ function pairSafeAnchorIndex(
 type WireIndexedCore = { wireIndex?: number };
 const wireIndexOf = (m: CoreMessage): number | undefined =>
   (m as WireIndexedCore).wireIndex;
-
+type GoogleSignatureCore = CoreMessage & {
+  googleThoughtSignature?: unknown;
+  rawGoogleParts?: unknown;
+};
+function googleThoughtSignatureOf(m: CoreMessage): string | undefined {
+  const sidecar = m as GoogleSignatureCore;
+  if (
+    typeof sidecar.googleThoughtSignature === "string" &&
+    sidecar.googleThoughtSignature.length > 0
+  ) {
+    return sidecar.googleThoughtSignature;
+  }
+  if (Array.isArray(sidecar.rawGoogleParts)) {
+    for (const part of sidecar.rawGoogleParts) {
+      if (typeof part !== "object" || part === null) continue;
+      const sig = (part as { thoughtSignature?: unknown }).thoughtSignature;
+      if (typeof sig === "string" && sig.length > 0) return sig;
+    }
+  }
+  return undefined;
+}
+function withGoogleThoughtSignature(
+  m: CoreMessage,
+  signature: string,
+): CoreMessage {
+  const sidecar = m as GoogleSignatureCore;
+  const healed: GoogleSignatureCore = { ...m, googleThoughtSignature: signature };
+  if (Array.isArray(sidecar.rawGoogleParts)) {
+    let changed = false;
+    const rawGoogleParts = sidecar.rawGoogleParts.map((item) => {
+      if (typeof item !== "object" || item === null) return item;
+      const part = item as { functionCall?: unknown; thoughtSignature?: unknown };
+      if (part.functionCall === undefined) return item;
+      if (typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0)
+        return item;
+      changed = true;
+      return { ...part, thoughtSignature: signature };
+    });
+    if (changed) healed.rawGoogleParts = rawGoogleParts;
+  }
+  return healed;
+}
 function rebuildMessages(
   messages: CoreMessage[],
   coveredBases: Set<string>,
@@ -558,6 +599,34 @@ function rebuildMessages(
 
   while (pending.length > 0) {
     result.push(renderSummary(pending.shift()!));
+  }
+  const firstSignedCallByWire = new Map<
+    number,
+    { id: string; signature: string }
+  >();
+  for (const m of messages) {
+    if (m.role !== "assistant" || m.contentType !== "tool-call") continue;
+    const wire = wireIndexOf(m);
+    if (wire === undefined || firstSignedCallByWire.has(wire)) continue;
+    const signature = googleThoughtSignatureOf(m);
+    if (signature !== undefined) {
+      firstSignedCallByWire.set(wire, { id: m.id, signature });
+    }
+  }
+  if (firstSignedCallByWire.size > 0) {
+    const visibleIds = new Set(result.map((m) => m.id));
+    const checkedWires = new Set<number>();
+    for (let i = 0; i < result.length; i++) {
+      const m = result[i]!;
+      if (m.role !== "assistant" || m.contentType !== "tool-call") continue;
+      const wire = wireIndexOf(m);
+      if (wire === undefined || checkedWires.has(wire)) continue;
+      checkedWires.add(wire);
+      const signed = firstSignedCallByWire.get(wire);
+      if (!signed || visibleIds.has(signed.id)) continue;
+      if (googleThoughtSignatureOf(m) !== undefined) continue;
+      result[i] = withGoogleThoughtSignature(m, signed.signature);
+    }
   }
 
   return result;
