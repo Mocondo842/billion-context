@@ -1,0 +1,9 @@
+{
+  "commit": "5a0751be",
+  "channel": "main",
+  "builtAt": "2026-12-16T13:54:20.829Z",
+  "source": {
+    "kind": "git",
+    "ref": "dev"
+  }
+}
